@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  schedule:
+    - cron: "0 0 * * 1"
+  push:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout sing-box
+        uses: actions/checkout@v4
+        with:
+          repository: SagerNet/sing-box
+          fetch-depth: 0
+
+      - name: Pin to latest stable tag
+        run: |
+          LATEST=$(git tag -l 'v*' | grep -Ev 'alpha|beta|rc' | sort -V | tail -n1)
+          echo "Building from tag: $LATEST"
+          git checkout "$LATEST"
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: 'stable'
+          cache: true
+
+      - name: Build sing-box
+        env:
+          CGO_ENABLED: 0
+          GOOS: linux
+          GOARCH: amd64
+        run: |
+          DEFAULT_TAGS=$(cat release/DEFAULT_BUILD_TAGS_OTHERS)
+          TAGS="${DEFAULT_TAGS},with_v2ray_api"
+          echo "Build tags: $TAGS"
+          make TAGS="$TAGS"
+          ./sing-box version
+          {
+            echo 'VERSION<<EOF'
+            ./sing-box version
+            echo 'EOF'
+          } >> "$GITHUB_ENV"
+
+      - name: Release
+        uses: svenstaro/upload-release-action@v2
+        with:
+          file: sing-box
+          tag: latest
+          overwrite: true
+          body: ${{ env.VERSION }}
