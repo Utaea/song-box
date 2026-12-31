@@ -105,8 +105,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.check-upstream.outputs.tag }}
         run: |
+          printf 'Upstream SagerNet/sing-box %s built with official tags + `with_v2ray_api`.\n\nIncludes `linux-amd64` and `linux-arm64` tarballs + `checksums.txt`.\n' "$TAG" > dist/release-notes.md
           gh release create "$TAG" \
             --repo "${{ github.repository }}" \
             --title "$TAG" \
-            --notes "Upstream SagerNet/sing-box ${TAG} built with official tags + \`with_v2ray_api\`.\n\nIncludes \`linux-amd64\` and \`linux-arm64\` tarballs + \`checksums.txt\`." \
+            --notes-file dist/release-notes.md \
             dist/sing-box-*.tar.gz dist/checksums.txt
+
