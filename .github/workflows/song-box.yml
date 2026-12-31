@@ -1,58 +1,102 @@
-name: CI
+name: Sync Upstream sing-box (+with_v2ray_api)
 
 on:
   schedule:
-    - cron: "0 0 * * 1"
-  push:
-    branches: [ "main" ]
+    # 每 6 小时检查一次上游 SagerNet/sing-box 新版本
+    - cron: "17 */6 * * *"
   workflow_dispatch:
+    inputs:
+      version:
+        description: "可选：手动指定上游 tag（如 v1.13.13 / v1.14.12）；留空则拉最新稳定版"
+        required: false
+        default: ""
 
 permissions:
   contents: write
 
 jobs:
-  build:
+  check-upstream:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.check.outputs.tag }}
+      should_build: ${{ steps.check.outputs.should_build }}
+    steps:
+      - name: Compare upstream SagerNet/sing-box tag with local releases
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_VER: ${{ github.event.inputs.version }}
+        run: |
+          if [ -n "$INPUT_VER" ]; then
+            TAG="$INPUT_VER"
+          else
+            TAG=$(curl -fsSL https://api.github.com/repos/SagerNet/sing-box/releases/latest | jq -r .tag_name)
+          fi
+          echo "Target upstream tag: $TAG"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; skipping."
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Release $TAG not found locally; will build."
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  build-and-release:
+    needs: check-upstream
+    if: needs.check-upstream.outputs.should_build == 'true'
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout sing-box
+      - name: Checkout upstream SagerNet/sing-box
         uses: actions/checkout@v4
         with:
           repository: SagerNet/sing-box
-          fetch-depth: 0
+          ref: ${{ needs.check-upstream.outputs.tag }}
+          fetch-depth: 1
 
-      - name: Pin to latest stable tag
-        run: |
-          LATEST=$(git tag -l 'v*' | grep -Ev 'alpha|beta|rc' | sort -V | tail -n1)
-          echo "Building from tag: $LATEST"
-          git checkout "$LATEST"
-
-      - name: Setup Go
+      - name: Setup Go from upstream go.mod
         uses: actions/setup-go@v5
         with:
-          go-version: 'stable'
-          cache: true
+          go-version-file: go.mod
 
-      - name: Build sing-box
+      - name: Build linux/amd64 and linux/arm64 with with_v2ray_api
         env:
-          CGO_ENABLED: 0
-          GOOS: linux
-          GOARCH: amd64
+          TAG: ${{ needs.check-upstream.outputs.tag }}
+          TAGS: "with_gvisor,with_quic,with_dhcp,with_wireguard,with_utls,with_acme,with_clash_api,with_tailscale,with_v2ray_api"
         run: |
-          DEFAULT_TAGS=$(cat release/DEFAULT_BUILD_TAGS_OTHERS)
-          TAGS="${DEFAULT_TAGS},with_v2ray_api"
-          echo "Build tags: $TAGS"
-          make TAGS="$TAGS"
-          ./sing-box version
-          {
-            echo 'VERSION<<EOF'
-            ./sing-box version
-            echo 'EOF'
-          } >> "$GITHUB_ENV"
+          VER="${TAG#v}"
+          mkdir -p dist
 
-      - name: Release
-        uses: svenstaro/upload-release-action@v2
-        with:
-          file: sing-box
-          tag: latest
-          overwrite: true
-          body: ${{ env.VERSION }}
+          for ARCH in amd64 arm64; do
+            echo "=== Building sing-box ${VER} linux/${ARCH} ==="
+            CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build \
+              -v -trimpath \
+              -tags "$TAGS" \
+              -ldflags "-X github.com/sagernet/sing-box/constant.Version=${VER} -s -w -buildid=" \
+              -o "dist/sing-box" \
+              ./cmd/sing-box
+
+            chmod +x dist/sing-box
+            if [ "$ARCH" = "amd64" ]; then
+              ./dist/sing-box version
+            fi
+
+            PKG="sing-box-${VER}-linux-${ARCH}"
+            tar -C dist -czf "dist/${PKG}.tar.gz" sing-box
+            rm -f dist/sing-box
+          done
+
+          (cd dist && sha256sum sing-box-*.tar.gz > checksums.txt)
+          cat dist/checksums.txt
+
+      - name: Create immutable GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.check-upstream.outputs.tag }}
+        run: |
+          gh release create "$TAG" \
+            --repo "${{ github.repository }}" \
+            --title "$TAG" \
+            --notes "Upstream SagerNet/sing-box ${TAG} built with official tags + \`with_v2ray_api\`.\n\nIncludes \`linux-amd64\` and \`linux-arm64\` tarballs + \`checksums.txt\`." \
+            dist/sing-box-*.tar.gz dist/checksums.txt
