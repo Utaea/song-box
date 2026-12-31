@@ -74,7 +74,10 @@ jobs:
             exit 1
           fi
           TAGS="${BASE_TAGS},with_v2ray_api"
+          LDFLAGS_SHARED=""
+          [ -f release/LDFLAGS ] && LDFLAGS_SHARED=$(tr -d '\r\n' < release/LDFLAGS)
           echo "Using build tags: ${TAGS}"
+          echo "Using upstream ldflags: ${LDFLAGS_SHARED}"
           mkdir -p dist
 
           for ARCH in amd64 arm64; do
@@ -82,7 +85,7 @@ jobs:
             CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" go build \
               -v -trimpath \
               -tags "$TAGS" \
-              -ldflags "-X github.com/sagernet/sing-box/constant.Version=${VER} -s -w -buildid=" \
+              -ldflags "-X github.com/sagernet/sing-box/constant.Version=${VER} ${LDFLAGS_SHARED} -s -w -buildid=" \
               -o "dist/sing-box" \
               ./cmd/sing-box
 
